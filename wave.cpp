@@ -147,7 +147,6 @@ Result solve(int n, int steps, double lx, double ly, double lz, double dt = 0) {
     return result;
 }
 
-#ifndef WAVE_TEST
 int integer(const char* arg) {
     const std::string text(arg);
     std::size_t end;
@@ -202,4 +201,3 @@ int main(int argc, char** argv) {
         return 1;
     }
 }
-#endif

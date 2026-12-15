@@ -108,7 +108,7 @@ double domain_length(const char* arg) {
     return std::string(arg) == "pi" ? std::acos(-1.0) : std::stod(arg);
 }
 
-// Layout and splitting follow wave_mpi.cpp. Halo indices are 0 and length[d]+1.
+// Each Cartesian block has halo indices 0 and length[d]+1 along every axis.
 struct Block {
     int length[3], start[3], lower[3], upper[3];
     bool local_boundary[3];
