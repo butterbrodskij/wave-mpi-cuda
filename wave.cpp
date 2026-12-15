@@ -6,15 +6,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
-
-struct Result {
-    double dt, max_error;
-    double initialization_seconds, initial_field_seconds, stencil_seconds, cleanup_seconds;
-    int threads;
-    std::vector<double> errors, field;
-};
 
 using Clock = std::chrono::steady_clock;
 
@@ -36,7 +28,8 @@ double laplacian(const double* u, int n, int i, int j, int k, const double inv_h
          + (u[zm]-2*u[q]+u[zp])*inv_h2[2];
 }
 
-Result solve(int n, int steps, double lx, double ly, double lz, double dt = 0) {
+void solve(int n, int steps, double lx, double ly, double lz, double dt,
+           Clock::time_point program_start) {
     if (n < 7 || steps < 0)
         throw std::invalid_argument("N must be >= 7 and steps must be >= 0");
     for (double length : {lx, ly, lz})
@@ -59,10 +52,8 @@ Result solve(int n, int steps, double lx, double ly, double lz, double dt = 0) {
         throw std::invalid_argument("invalid grid/time scale or unstable dt (CFL > 1)");
 
     const auto start = Clock::now();
-    Result result = Result();
-    result.dt = dt;
-    result.threads = 1;
-    result.errors.resize(static_cast<std::size_t>(steps)+1, 0);
+    std::vector<double> errors(static_cast<std::size_t>(steps)+1, 0);
+    double initialization_seconds, initial_field_seconds, stencil_seconds = 0;
     Clock::time_point cleanup_start;
     {
         std::vector<double> previous(points), current(points), next(points);
@@ -72,54 +63,53 @@ Result solve(int n, int steps, double lx, double ly, double lz, double dt = 0) {
             sy[i] = std::sin(4*pi*i/n);
             sz[i] = std::sin(6*pi*i/n);
         }
-        double error = 0;
         const auto initial_field_start = Clock::now();
-        Clock::time_point step_start;
-        {
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j < n; ++j)
+                for (int k = 0; k < n; ++k)
+                    current[(static_cast<std::size_t>(i)*n+j)*n+k] = sx[i]*sy[j]*sz[k];
+        initial_field_seconds = seconds_since(initial_field_start);
+        initialization_seconds = seconds_since(start);
+
+        for (int step = 0; step < steps; ++step) {
+            const auto stencil_start = Clock::now();
+            const double exact_time = std::cos(omega*((step+1)*dt));
+            double error = 0;
             for (int i = 0; i < n; ++i)
                 for (int j = 0; j < n; ++j)
-                    for (int k = 0; k < n; ++k)
-                        current[(static_cast<std::size_t>(i)*n+j)*n+k] = sx[i]*sy[j]*sz[k];
-
-            {
-                result.initial_field_seconds = seconds_since(initial_field_start);
-                result.initialization_seconds = seconds_since(start);
-                step_start = Clock::now();
-            }
-
-            for (int step = 0; step < steps; ++step) {
-                const double exact_time = std::cos(omega*((step+1)*dt));
-                for (int i = 0; i < n; ++i) {
-                    for (int j = 0; j < n; ++j) {
-                        for (int k = 0; k < n; ++k) {
-                            const std::size_t q = (static_cast<std::size_t>(i)*n+j)*n+k;
-                            const double lap = laplacian(current.data(), n, i, j, k, inv_h2);
-                            // Zero initial velocity requires the special first step.
-                            next[q] = step == 0 ? current[q]+0.5*dt2*lap
-                                                : 2*current[q]-previous[q]+dt2*lap;
-                            const double delta = std::abs(next[q]-sx[i]*sy[j]*sz[k]*exact_time);
-                            error = std::max(error, std::isfinite(delta) ? delta
-                                                : std::numeric_limits<double>::infinity());
-                        }
+                    for (int k = 0; k < n; ++k) {
+                        const std::size_t q = (static_cast<std::size_t>(i)*n+j)*n+k;
+                        const double lap = laplacian(current.data(), n, i, j, k, inv_h2);
+                        // Zero initial velocity requires the special first step.
+                        next[q] = step == 0 ? current[q]+0.5*dt2*lap
+                                            : 2*current[q]-previous[q]+dt2*lap;
+                        const double delta = std::abs(next[q]-sx[i]*sy[j]*sz[k]*exact_time);
+                        error = std::max(error, std::isfinite(delta) ? delta
+                                            : std::numeric_limits<double>::infinity());
                     }
-                }
-                {
-                    result.stencil_seconds += seconds_since(step_start);
-                    result.errors[step+1] = error;
-                    result.max_error = std::max(result.max_error, error);
-                    error = 0;
-                    previous.swap(current);
-                    current.swap(next);
-                    step_start = Clock::now();
-                }
-            }
+            stencil_seconds += seconds_since(stencil_start);
+            errors[step+1] = error;
+            previous.swap(current);
+            current.swap(next);
         }
-        result.field = std::move(current);
         cleanup_start = Clock::now();
     }
-    result.cleanup_seconds = seconds_since(cleanup_start);
-    if (!std::isfinite(result.max_error)) throw std::runtime_error("non-finite solution");
-    return result;
+    const double cleanup_seconds = seconds_since(cleanup_start);
+    const double max_error = *std::max_element(errors.begin(), errors.end());
+    if (!std::isfinite(max_error)) throw std::runtime_error("non-finite solution");
+    const double elapsed = seconds_since(program_start);
+    std::cout << std::setprecision(17)
+              << "version=sequential\nN=" << n << "\nLx=" << lx << "\nLy=" << ly << "\nLz=" << lz
+              << "\nsteps=" << steps << "\ndt=" << dt << "\nfinal_time=" << steps*dt
+              << "\nthreads=1\nelapsed_seconds=" << elapsed
+              << "\ninitialization_seconds=" << initialization_seconds
+              << "\ninitial_field_seconds=" << initial_field_seconds
+              << "\nstencil_seconds=" << stencil_seconds
+              << "\ncleanup_seconds=" << cleanup_seconds
+              << "\nfinal_max_abs_error=" << errors.back()
+              << "\nmax_abs_error=" << max_error << "\nstep,time,max_abs_error\n";
+    for (std::size_t step = 0; step < errors.size(); ++step)
+        std::cout << step << ',' << step*dt << ',' << errors[step] << '\n';
 }
 
 int integer(const char* arg) {
@@ -149,24 +139,7 @@ int main(int argc, char** argv) {
     try {
         const int n = integer(argv[1]), steps = argc >= 6 ? integer(argv[5]) : 20;
         const double lx = number(argv[2]), ly = number(argv[3]), lz = number(argv[4]);
-        Result r = solve(n, steps, lx, ly, lz, argc == 7 ? number(argv[6]) : 0);
-        const auto cleanup_start = Clock::now();
-        std::vector<double>().swap(r.field);
-        r.cleanup_seconds += seconds_since(cleanup_start);
-        const double elapsed = seconds_since(program_start);
-        std::cout << std::setprecision(17)
-                  << "version=sequential\n"
-                  << "N=" << n << "\nLx=" << lx << "\nLy=" << ly << "\nLz=" << lz
-                  << "\nsteps=" << steps << "\ndt=" << r.dt << "\nfinal_time=" << steps*r.dt
-                  << "\nthreads=" << r.threads << "\nelapsed_seconds=" << elapsed
-                  << "\ninitialization_seconds=" << r.initialization_seconds
-                  << "\ninitial_field_seconds=" << r.initial_field_seconds
-                  << "\nstencil_seconds=" << r.stencil_seconds
-                  << "\ncleanup_seconds=" << r.cleanup_seconds
-                  << "\nfinal_max_abs_error=" << r.errors.back()
-                  << "\nmax_abs_error=" << r.max_error << "\nstep,time,max_abs_error\n";
-        for (std::size_t s = 0; s < r.errors.size(); ++s)
-            std::cout << s << ',' << s*r.dt << ',' << r.errors[s] << '\n';
+        solve(n, steps, lx, ly, lz, argc == 7 ? number(argv[6]) : 0, program_start);
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << '\n';
         return 1;
