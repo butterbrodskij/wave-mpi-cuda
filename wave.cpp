@@ -8,9 +8,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-#ifdef _OPENMP
-#include <omp.h>
-#endif
 
 struct Result {
     double dt, max_error;
@@ -78,27 +75,13 @@ Result solve(int n, int steps, double lx, double ly, double lz, double dt = 0) {
         double error = 0;
         const auto initial_field_start = Clock::now();
         Clock::time_point step_start;
-#ifdef _OPENMP
-        omp_set_dynamic(0);
-#pragma omp parallel default(none) firstprivate(n, steps, dt, dt2, omega, inv_h2, start, initial_field_start) \
-        shared(previous, current, next, sx, sy, sz, result, error, step_start)
-#endif
         {
-#ifdef _OPENMP
-#pragma omp for collapse(2) schedule(static)
-#endif
             for (int i = 0; i < n; ++i)
                 for (int j = 0; j < n; ++j)
                     for (int k = 0; k < n; ++k)
                         current[(static_cast<std::size_t>(i)*n+j)*n+k] = sx[i]*sy[j]*sz[k];
 
-#ifdef _OPENMP
-#pragma omp single
-#endif
             {
-#ifdef _OPENMP
-                result.threads = omp_get_num_threads();
-#endif
                 result.initial_field_seconds = seconds_since(initial_field_start);
                 result.initialization_seconds = seconds_since(start);
                 step_start = Clock::now();
@@ -106,9 +89,6 @@ Result solve(int n, int steps, double lx, double ly, double lz, double dt = 0) {
 
             for (int step = 0; step < steps; ++step) {
                 const double exact_time = std::cos(omega*((step+1)*dt));
-#ifdef _OPENMP
-#pragma omp for collapse(2) schedule(static) reduction(max:error)
-#endif
                 for (int i = 0; i < n; ++i) {
                     for (int j = 0; j < n; ++j) {
                         for (int k = 0; k < n; ++k) {
@@ -123,10 +103,6 @@ Result solve(int n, int steps, double lx, double ly, double lz, double dt = 0) {
                         }
                     }
                 }
-                // The for barrier finishes the layer and its error reduction.
-#ifdef _OPENMP
-#pragma omp single
-#endif
                 {
                     result.stencil_seconds += seconds_since(step_start);
                     result.errors[step+1] = error;
@@ -136,7 +112,6 @@ Result solve(int n, int steps, double lx, double ly, double lz, double dt = 0) {
                     current.swap(next);
                     step_start = Clock::now();
                 }
-                // The single barrier publishes the new layers before the next step.
             }
         }
         result.field = std::move(current);
@@ -168,7 +143,7 @@ int main(int argc, char** argv) {
     const auto program_start = Clock::now();
     if (argc < 5 || argc > 7) {
         std::cout << "Usage: " << argv[0] << " N Lx Ly Lz [steps=20 [dt=auto]]\n"
-                  << "Lengths may be numbers or pi; OpenMP threads: OMP_NUM_THREADS.\n";
+                  << "Lengths may be numbers or pi.\n";
         return argc == 2 && std::string(argv[1]) == "--help" ? 0 : 1;
     }
     try {
@@ -180,11 +155,7 @@ int main(int argc, char** argv) {
         r.cleanup_seconds += seconds_since(cleanup_start);
         const double elapsed = seconds_since(program_start);
         std::cout << std::setprecision(17)
-#ifdef _OPENMP
-                  << "version=openmp\n"
-#else
                   << "version=sequential\n"
-#endif
                   << "N=" << n << "\nLx=" << lx << "\nLy=" << ly << "\nLz=" << lz
                   << "\nsteps=" << steps << "\ndt=" << r.dt << "\nfinal_time=" << steps*r.dt
                   << "\nthreads=" << r.threads << "\nelapsed_seconds=" << elapsed
