@@ -80,19 +80,20 @@ struct Event {
 };
 
 struct GpuTimer {
-    template<class Launch>
-    void measure(double& total, Launch launch) {
-        check(cudaEventRecord(start.event), "cudaEventRecord(start)");
-        launch();
+    void start() {
+        check(cudaEventRecord(start_event.event), "cudaEventRecord(start)");
+    }
+
+    void stop(double& total) {
         check(cudaGetLastError(), "kernel launch");
-        check(cudaEventRecord(stop.event), "cudaEventRecord(stop)");
-        check(cudaEventSynchronize(stop.event), "CUDA kernel execution");
+        check(cudaEventRecord(stop_event.event), "cudaEventRecord(stop)");
+        check(cudaEventSynchronize(stop_event.event), "CUDA kernel execution");
         float milliseconds;
-        check(cudaEventElapsedTime(&milliseconds, start.event, stop.event), "cudaEventElapsedTime");
+        check(cudaEventElapsedTime(&milliseconds, start_event.event, stop_event.event), "cudaEventElapsedTime");
         total += 0.001*milliseconds;
     }
 
-    Event start, stop;
+    Event start_event, stop_event;
 };
 
 void copy(double* to, const double* from, std::size_t bytes, cudaMemcpyKind kind, double& time) {
@@ -189,9 +190,9 @@ void exchange_faces(double* layer, const Block& b, const Faces& faces, MPI_Comm 
     if (faces.count == 0) return;
     const auto start = Clock::now();
     const dim3 grid((faces.largest-1)/block_size+1, faces.count);
-    timer.measure(time[halo_pack], [&] {
-        transfer_faces<<<grid, block_size>>>(layer, packed.data, b, faces, true);
-    });
+    timer.start();
+    transfer_faces<<<grid, block_size>>>(layer, packed.data, b, faces, true);
+    timer.stop(time[halo_pack]);
     copy(send.data, packed.data, packed.bytes, cudaMemcpyDeviceToHost, time[device_to_host]);
 
     const auto mpi_start = Clock::now();
@@ -210,9 +211,9 @@ void exchange_faces(double* layer, const Block& b, const Faces& faces, MPI_Comm 
     time[mpi_halo] += seconds_since(mpi_start);
 
     copy(packed.data, receive.data, packed.bytes, cudaMemcpyHostToDevice, time[host_to_device]);
-    timer.measure(time[halo_unpack], [&] {
-        transfer_faces<<<grid, block_size>>>(layer, packed.data, b, faces, false);
-    });
+    timer.start();
+    transfer_faces<<<grid, block_size>>>(layer, packed.data, b, faces, false);
+    timer.stop(time[halo_unpack]);
     time[halo_exchange] += seconds_since(start);
 }
 
@@ -370,21 +371,21 @@ Result solve(int argc, char** argv, int rank, int size, Clock::time_point progra
         const double* sx = sine.data+sine_offset[0];
         const double* sy = sine.data+sine_offset[1];
         const double* sz = sine.data+sine_offset[2];
-        timer.measure(r.time[initial_field], [&] {
-            initial_layer<<<blocks, block_size>>>(current, sx, sy, sz, b, interior);
-        });
+        timer.start();
+        initial_layer<<<blocks, block_size>>>(current, sx, sy, sz, b, interior);
+        timer.stop(r.time[initial_field]);
         r.time[initialization] = seconds_since(program_start);
 
         for (int step = 0; step < r.steps; ++step) {
             exchange_faces(current, b, faces, cart, packed, send, receive, timer, r.time);
             const double exact_time = std::cos(omega*((step+1)*r.dt));
-            timer.measure(r.time[stencil], [&] {
-                update_layer<<<blocks, block_size>>>(previous, current, next, sx, sy, sz,
-                    b, interior, x*x, y*y, z*z, dt2, exact_time, step == 0, warp_errors.data);
-            });
-            timer.measure(r.time[error_reduction], [&] {
-                reduce_errors<<<1, warp_size>>>(warp_errors.data, warps, device_errors.data+step);
-            });
+            timer.start();
+            update_layer<<<blocks, block_size>>>(previous, current, next, sx, sy, sz,
+                b, interior, x*x, y*y, z*z, dt2, exact_time, step == 0, warp_errors.data);
+            timer.stop(r.time[stencil]);
+            timer.start();
+            reduce_errors<<<1, warp_size>>>(warp_errors.data, warps, device_errors.data+step);
+            timer.stop(r.time[error_reduction]);
             std::swap(previous, current);
             std::swap(current, next);
         }
