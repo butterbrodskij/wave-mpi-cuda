@@ -4,6 +4,8 @@
 с периодическими границами по всем координатам, вариант 8.
 MPI распределяет сетку между процессами, CUDA вычисляет временные слои.
 Каждый процесс использует отдельный GPU.
+Последовательная версия находится в ветке
+[sequential](https://github.com/butterbrodskij/wave-mpi-cuda/tree/sequential).
 
 ## Постановка задачи
 
@@ -61,7 +63,6 @@ $$
 ## Файлы
 
 - `wave_mpi_cuda.cu` — реализация MPI + CUDA.
-- `wave.cpp` — последовательная и OpenMP-версии для сравнения.
 - `Makefile` — сборка программ.
 
 ## Сборка
@@ -79,8 +80,7 @@ make ARCH=sm_60 HOST_COMP=mpicc CXX=g++
 Программа появится в `build/sm_60/wave_mpi_cuda`.
 Для архитектуры `sm_35` укажите `ARCH=sm_35`.
 
-CPU-версии собираются командой `make cpu CXX=g++` в
-`build/wave_seq` и `build/wave_omp`. Команда `make clean` удаляет сборку.
+Команда `make clean` удаляет сборку.
 
 ## Запуск
 
